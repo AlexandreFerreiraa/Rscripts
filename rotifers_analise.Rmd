@@ -1,0 +1,310 @@
+---
+title: "Exercício 6 — Regressão Logística para *Rotifers*"
+subtitle: "Modelos Lineares Generalizados — Distribuição Binomial"
+author: ""
+date: "`r format(Sys.Date(), '%d/%m/%Y')`"
+output:
+  pdf_document:
+    toc: true
+    number_sections: true
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      fig.align = "center", fig.width = 6, fig.height = 4)
+```
+
+# Apresentação do problema
+
+Duas espécies de *rotifers* (invertebrados aquáticos microscópicos) foram
+centrifugadas em recipientes com diferentes **densidades relativas** de uma
+substância. Para cada combinação registrou-se o número de animais **expostos**
+($n_{ij}$) e o número que permaneceu em **suspensão** ($Y_{ij}$). O interesse é
+modelar a proporção de animais suspensos em função da densidade relativa e da
+espécie, e estimar a $DL_{50}$ — densidade que mantém 50% dos animais suspensos.
+
+Seja $Y_{ij}$ o número de animais da $i$-ésima espécie que permanecem suspensos
+no recipiente com densidade $d_j$, onde foram colocados $n_{ij}$ animais.
+Assumimos
+$$Y_{ij} \sim \text{Binomial}(n_{ij}, \pi_{ij}), \qquad
+\log\!\left(\frac{\pi_{ij}}{1-\pi_{ij}}\right) = \alpha + \beta\, d_j + \gamma\, E_i,$$
+em que $E_i$ é o indicador da espécie (0 ou 1).
+
+```{r dados}
+dados <- read.table("rotifers.txt", header = TRUE)
+dados$Especie <- factor(dados$Especie)          # 0 = referência, 1 = comparação
+dados$prop    <- dados$Suspensos / dados$Expostos
+str(dados)
+```
+
+# Análise descritiva
+
+## a) Boxplots da variável resposta pelas variáveis explicativas
+
+A variável resposta é a **proporção de suspensos** ($Y/n$). Como a densidade é
+contínua, ela é agrupada em classes apenas para a visualização.
+
+```{r boxplots, fig.width=8, fig.height=4}
+par(mfrow = c(1, 2))
+
+# Proporção por espécie
+boxplot(prop ~ Especie, data = dados,
+        xlab = "Espécie", ylab = "Proporção suspensa",
+        col = c("#9ecae1", "#fc9272"), main = "Proporção por espécie")
+
+# Proporção por classe de densidade
+dados$densClasse <- cut(dados$Densidade,
+                        breaks = c(1.018, 1.030, 1.045, 1.060, 1.071),
+                        include.lowest = TRUE)
+boxplot(prop ~ densClasse, data = dados,
+        xlab = "Classe de densidade", ylab = "Proporção suspensa",
+        col = "#a1d99b", las = 1, main = "Proporção por densidade")
+par(mfrow = c(1, 1))
+```
+
+**Interpretação.** A proporção de animais suspensos cresce de forma acentuada e
+monótona com a densidade relativa: nas classes de menor densidade a mediana é
+próxima de 0,15–0,20 e nas de maior densidade aproxima-se de 1. Quanto à
+espécie, a espécie 1 apresenta proporção mediana mais alta (≈ 0,64) do que a
+espécie 0 (≈ 0,19), sugerindo maior propensão a permanecer suspensa para uma
+mesma densidade. Ambas as variáveis aparentam ter efeito relevante sobre a
+resposta.
+
+## b) Tabela descritiva
+
+```{r descritiva}
+vars <- c("Densidade", "Suspensos", "Expostos", "prop")
+tab_geral <- t(sapply(dados[vars], function(x)
+  c(Media = mean(x), DP = sd(x), Min = min(x),
+    Q1 = quantile(x, .25), Mediana = median(x),
+    Q3 = quantile(x, .75), Max = max(x))))
+round(tab_geral, 4)
+
+# Proporção suspensa por espécie
+aggregate(prop ~ Especie, data = dados,
+          FUN = function(x) round(c(media = mean(x), dp = sd(x),
+                                    mediana = median(x)), 3))
+```
+
+Resumo dos resultados (valores arredondados):
+
+| Variável | Média | DP | Mín | Mediana | Máx |
+|---|---|---|---|---|---|
+| Densidade | 1,0447 | 0,0169 | 1,019 | 1,044 | 1,070 |
+| Suspensos | 47,03 | 80,90 | 7 | 22 | 488 |
+| Expostos | 109,13 | 95,88 | 14 | 75 | 492 |
+| Proporção | 0,476 | 0,352 | 0,035 | 0,385 | 1,000 |
+
+| Espécie | Média prop. | DP | Mediana |
+|---|---|---|---|
+| 0 | 0,378 | 0,361 | 0,186 |
+| 1 | 0,575 | 0,322 | 0,643 |
+
+A grande amplitude de `Expostos` (14 a 492) indica desbalanceamento no número de
+animais por recipiente, o que reforça o uso da resposta binomial agrupada (com
+pesos $n_{ij}$) em vez da proporção tratada como contínua.
+
+# Ajuste do modelo linear generalizado
+
+## c) MLG Binomial
+
+A resposta é informada como `cbind(sucessos, fracassos)`. Antes do modelo
+aditivo, verifica-se a necessidade da interação densidade × espécie.
+
+```{r ajuste}
+resp <- cbind(dados$Suspensos, dados$Expostos - dados$Suspensos)
+
+fit.int <- glm(resp ~ Densidade * Especie, family = binomial, data = dados)
+fit     <- glm(resp ~ Densidade + Especie, family = binomial, data = dados)
+
+# Teste da razão de verossimilhanças para a interação
+anova(fit, fit.int, test = "Chisq")
+```
+
+A interação **não é significativa** ($\Delta D = 0{,}235$, 1 g.l., $P = 0{,}628$):
+a associação entre densidade e suspensão não difere entre as espécies. Adota-se
+o **modelo aditivo**.
+
+```{r tabela-c}
+est  <- coef(fit)
+se   <- sqrt(diag(vcov(fit)))
+z    <- est / se
+pval <- 2 * pnorm(-abs(z))
+ic   <- confint.default(fit)        # IC de Wald (95%)
+
+tabela <- data.frame(Estimativa = est, ErroPadrao = se,
+                     IC_inf = ic[, 1], IC_sup = ic[, 2],
+                     z = z, p_valor = pval)
+round(tabela, 5)
+```
+
+**Tabela de estimativas (modelo Binomial aditivo):**
+
+| Efeito | Estimativa | E. Padrão | IC 95% | z | p-valor |
+|---|---|---|---|---|---|
+| Constante | -113,178 | 3,203 | [-119,46; -106,90] | -35,33 | < 0,001 |
+| Densidade | 107,623 | 3,063 | [101,62; 113,63] | 35,14 | < 0,001 |
+| Espécie 1 | 1,4217 | 0,0982 | [1,229; 1,614] | 14,48 | < 0,001 |
+
+Os três coeficientes são altamente significativos. O coeficiente positivo da
+densidade confirma que a chance de permanecer suspenso aumenta com a densidade;
+o coeficiente positivo de Espécie 1 indica chance maior para essa espécie.
+
+## d) Modelo logístico ajustado
+
+$$\widehat{\log}\!\left(\frac{\hat\pi}{1-\hat\pi}\right)
+= -113{,}178 + 107{,}623\, d + 1{,}4217\, E_1,$$
+ou, de forma equivalente, na escala da probabilidade:
+$$\hat\pi(d, E_1) =
+\frac{\exp(-113{,}178 + 107{,}623\, d + 1{,}4217\, E_1)}
+     {1 + \exp(-113{,}178 + 107{,}623\, d + 1{,}4217\, E_1)}.$$
+
+Como as duas espécies compartilham a mesma inclinação $\hat\beta = 107{,}623$,
+a $DL_{50}$ (densidade com $\hat\pi = 0{,}5$, isto é, preditor linear nulo) é:
+
+```{r ld50}
+b <- coef(fit)
+ld50_0 <- -b[1] / b[2]                 # espécie 0
+ld50_1 <- -(b[1] + b[3]) / b[2]        # espécie 1
+c(DL50_Especie0 = ld50_0, DL50_Especie1 = ld50_1)
+```
+
+| Espécie | $DL_{50}$ (densidade relativa) |
+|---|---|
+| 0 | 1,0516 |
+| 1 | 1,0384 |
+
+A espécie 1 atinge 50% de suspensão em densidade menor, ou seja, é mais
+facilmente mantida em suspensão.
+
+```{r curvas, fig.width=7, fig.height=4}
+d.seq <- seq(min(dados$Densidade), max(dados$Densidade), length = 200)
+pred  <- function(E) predict(fit, newdata = data.frame(
+            Densidade = d.seq, Especie = factor(E, levels = c(0, 1))),
+            type = "response")
+plot(dados$Densidade, dados$prop, pch = ifelse(dados$Especie == 1, 16, 1),
+     xlab = "Densidade relativa", ylab = "Proporção suspensa",
+     main = "Curvas logísticas ajustadas")
+lines(d.seq, pred(0), col = "#3182bd", lwd = 2)
+lines(d.seq, pred(1), col = "#de2d26", lwd = 2)
+abline(h = 0.5, lty = 3)
+legend("bottomright", c("Espécie 0", "Espécie 1"),
+       col = c("#3182bd", "#de2d26"), lwd = 2, pch = c(1, 16), bty = "n")
+```
+
+## e) Razões de chances
+
+$$\hat\psi = e^{\hat\beta}, \qquad
+IC_{95\%}(\psi)=\exp\!\left\{\hat\beta \pm 1{,}96\,\sqrt{\widehat{Var}(\hat\beta)}\right\}.$$
+
+```{r odds}
+OR     <- exp(coef(fit))
+OR_ic  <- exp(confint.default(fit))
+# Densidade: efeito por incremento de 0,01 (a amplitude observada é ~0,05)
+OR_dens001    <- exp(coef(fit)["Densidade"] * 0.01)
+OR_dens001_ic <- exp(confint.default(fit)["Densidade", ] * 0.01)
+
+round(data.frame(OR, IC_inf = OR_ic[,1], IC_sup = OR_ic[,2]), 4)
+round(c(OR_densidade_0.01 = OR_dens001,
+        IC_inf = OR_dens001_ic[1], IC_sup = OR_dens001_ic[2]), 4)
+```
+
+**Interpretação.**
+
+- **Densidade:** como a variável varia em uma faixa estreita (1,019–1,070), o OR
+  por unidade ($e^{107{,}6}$) não é interpretável. Por incremento de **0,01** na
+  densidade relativa, $\hat\psi = e^{107{,}623\times0{,}01} = 2{,}93$
+  (IC 95%: [2,76; 3,12]): a chance de permanecer suspenso quase **triplica** a
+  cada acréscimo de 0,01 na densidade.
+- **Espécie:** $\hat\psi = e^{1{,}4217} = 4{,}14$ (IC 95%: [3,42; 5,02]). Para
+  uma mesma densidade, a chance de a **espécie 1** permanecer suspensa é cerca de
+  **4,1 vezes** a da espécie 0. O IC não contém 1, confirmando associação
+  significativa.
+
+## f) Qualidade do ajuste
+
+```{r gof}
+# Desvio e Pearson
+D   <- deviance(fit); glD <- df.residual(fit)
+X2  <- sum(residuals(fit, type = "pearson")^2)
+c(Deviance = D, df = glD, p_valor = pchisq(D, glD, lower.tail = FALSE),
+  Pearson = X2)
+```
+
+O desvio é $D = 434{,}25$ com 37 g.l. Comparado a uma $\chi^2_{37}$, o p-valor é
+praticamente **zero**, indicando **falta de ajuste** do modelo binomial. O mesmo
+ocorre com a estatística de Pearson ($X^2 = 498{,}62$). Como os $n_{ij}$ são
+grandes, o desvio é uma referência válida para a $\chi^2$, de modo que o
+resultado aponta para **excesso de variabilidade** (a ser investigado em (g)).
+
+```{r diag, fig.width=8, fig.height=4}
+par(mfrow = c(1, 2))
+# Resíduos componente do desvio vs probabilidade ajustada
+plot(fitted(fit), residuals(fit, type = "deviance"),
+     xlab = expression(hat(pi)), ylab = "Resíduo (deviance)",
+     main = "Resíduos vs ajustados"); abline(h = c(-2, 0, 2), lty = c(3, 1, 3))
+# Distância de Cook
+plot(cooks.distance(fit), type = "h",
+     xlab = "Observação", ylab = "Distância de Cook", main = "Influência")
+par(mfrow = c(1, 1))
+```
+
+Vários resíduos excedem $\pm 2$, reforçando o mau ajuste. *Opcional:* o teste de
+Hosmer–Lemeshow (`ResourceSelection::hoslem.test`) e o gráfico meio-normal com
+envelope (`hnp::hnp(fit)`) confirmam o diagnóstico.
+
+## g) Sobredispersão
+
+A presença de sobredispersão é avaliada pela razão entre as estatísticas de
+ajuste e os graus de liberdade ($\hat\phi \approx 1$ sob o modelo binomial):
+
+```{r overdisp}
+phi_dev  <- D  / glD
+phi_pear <- X2 / glD
+c(phi_deviance = phi_dev, phi_pearson = phi_pear)
+```
+
+Obtém-se $\hat\phi = X^2/\text{gl} = 13{,}48$ (e $D/\text{gl} = 11{,}74$),
+**muito acima de 1**: há **forte sobredispersão**. As estimativas pontuais
+permanecem válidas, mas os erros padrão do modelo binomial estão
+**subestimados**. Reajusta-se então o modelo **quasi-binomial**, em que
+$\widehat{Var}(\hat\beta)$ é multiplicada por $\hat\phi$ (erros padrão por
+$\sqrt{\hat\phi} \approx 3{,}67$) e os testes passam a usar a distribuição $t$:
+
+```{r quasi}
+fit.q <- glm(resp ~ Densidade + Especie, family = quasibinomial, data = dados)
+summary(fit.q)$coefficients
+```
+
+**Novas estimativas (quasi-binomial):**
+
+| Efeito | Estimativa | E. Padrão | t | p-valor |
+|---|---|---|---|---|
+| Constante | -113,178 | 11,758 | -9,63 | < 0,001 |
+| Densidade | 107,623 | 11,243 | 9,57 | < 0,001 |
+| Espécie 1 | 1,4217 | 0,3604 | 3,95 | 0,0003 |
+
+As **estimativas pontuais não mudam**; os erros padrão ficam ~3,67 vezes
+maiores. Mesmo assim, **densidade e espécie continuam significativas**. As
+razões de chances recalculadas com os IC mais largos são:
+
+- Densidade (por 0,01): $\hat\psi = 2{,}93$, IC 95% ≈ [2,35; 3,66];
+- Espécie 1: $\hat\psi = 4{,}14$, IC 95% ≈ [2,04; 8,40].
+
+# Conclusões
+
+- O modelo logístico **aditivo** (sem interação) descreve adequadamente a
+  estrutura média: a probabilidade de suspensão cresce com a densidade e é maior
+  para a espécie 1.
+- Estimativas da $DL_{50}$: **1,0516** (espécie 0) e **1,0384** (espécie 1).
+- A chance de suspensão quase triplica a cada 0,01 de densidade e é ~4,1 vezes
+  maior para a espécie 1 (mesma densidade).
+- Há **sobredispersão acentuada** ($\hat\phi \approx 13{,}5$); a inferência
+  correta usa o modelo **quasi-binomial**, que mantém as conclusões de
+  significância com erros padrão realistas. Possíveis causas: heterogeneidade
+  entre recipientes e o recipiente da espécie 1 com $n = 492$ (488 suspensos),
+  de alto peso/alavancagem.
